@@ -356,6 +356,16 @@ export default function CereriAcreditareAdminPage() {
         alreadyRejected: Boolean(data?.alreadyRejected),
         emailSent: Boolean(data?.email?.sent),
       });
+      if (action === "approve" && data?.replacedNumar) {
+        alert(
+          [
+            `Numărul ${data.replacedNumar} din cerere era deja pe o altă acreditare emisă.`,
+            `Această acreditare a fost emisă cu numărul ${data?.numar}.`,
+            "",
+            `Dacă ai descărcat sau tipărit deja PDF-ul cu numărul ${data.replacedNumar}, descarcă-l din nou.`,
+          ].join("\n")
+        );
+      }
       if (action === "approve" && data?.alreadyApproved) {
         showToast("Cererea era deja aprobată. Nu s-a emis o acreditare duplicată.", "info");
       } else if (action === "approve" && data?.email?.sent) {

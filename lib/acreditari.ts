@@ -369,6 +369,12 @@ export function buildJurnalistMovePayload(
   };
 }
 
+/** Stored sex as "F" / "M"; "" when missing (older docs), so forms ask for it instead of guessing. */
+export function normalizeSex(value: unknown): "" | "F" | "M" {
+  const s = String(value || "").trim().toUpperCase();
+  return s === "F" || s === "M" ? s : "";
+}
+
 export function normalizeJurnalistEmail(value?: string | null): string {
   return String(value || "").trim().toLowerCase();
 }
@@ -419,11 +425,33 @@ export type JurnalistMatchFields = {
   redactie?: string | null;
 };
 
+/** Name words without diacritics, so "Ștefan Țăran" and "TARAN Stefan" compare equal. */
+function nameWords(value?: string | null): Set<string> {
+  return new Set(
+    String(value || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toUpperCase()
+      .split(/[^A-Z0-9]+/)
+      .filter(Boolean)
+  );
+}
+
+/** True only when both names are filled in and neither one contains the other. */
+function namesConflict(a?: string | null, b?: string | null): boolean {
+  const x = nameWords(a);
+  const y = nameWords(b);
+  if (!x.size || !y.size) return false;
+  const [shorter, longer] = x.size <= y.size ? [x, y] : [y, x];
+  return [...shorter].some((word) => !longer.has(word));
+}
+
 /**
  * Whether an issued Acreditari doc belongs to a journalist registry entry.
  *
  * Matching rules (safe for cascade delete + history):
- * - Matching legitimație ⇒ same person.
+ * - Matching legitimație ⇒ same person, unless the names clearly differ and the contacts do
+ *   not tie them together. Each newsroom numbers its own cards, so two people can both have "12".
  * - Conflicting legitimație ⇒ only soft-match via email/telefon when names agree
  *   (same person after a legit correction; blocks shared redacție email/phone).
  * - Email/telefon alone ⇒ match only when both sides have the same non-empty name
@@ -451,7 +479,9 @@ export function acreditareMatchesJurnalist(
   const telMatch = Boolean(jTel && aTel && jTel === aTel);
   const namesAgree = Boolean(jNume && aNume && jNume === aNume);
 
-  if (legitMatch) return true;
+  if (legitMatch) {
+    return !namesConflict(jurnalist.nume, acr.nume) || isCompatibleJurnalistRecord(jurnalist, acr);
+  }
 
   // Different legit ⇒ different people unless soft key + same name (legit was corrected).
   if (legitConflict) {

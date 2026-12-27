@@ -422,8 +422,10 @@ export default function JurnalistiPage() {
         telefon: editDraft.telefon,
         legit: editDraft.legit,
       };
+      // Look up the edited row with its new data. With the old phone/email it would seem to be
+      // someone else holding the same id, and the journalist would be moved to another one.
       const existingById = new Map<string, Record<string, any>>(
-        items.map((j) => [j.id, { ...j }])
+        items.map((j) => [j.id, j.id === fromId ? { ...j, ...editDraft } : { ...j }])
       );
       let toId = resolveJurnalistDocId(input, existingById);
       const updatedAt = serverTimestamp();
@@ -887,7 +889,8 @@ export default function JurnalistiPage() {
                             </span>
                           </td>
                           <td className="px-4 py-3">
-                            <div className="flex items-center justify-end gap-2">
+                            {/* Row click opens the details page; the action buttons must not. */}
+                            <div className="flex items-center justify-end gap-2" onClick={(e) => e.stopPropagation()}>
                               <Link
                                 href={`/acreditari/creaza?from=${x.id}`}
                                 onClick={(e) => e.stopPropagation()}
@@ -906,7 +909,6 @@ export default function JurnalistiPage() {
                                     type="button"
                                     onClick={() => startEdit(x)}
                                     onMouseDown={(e) => e.stopPropagation()}
-                                    onClickCapture={(e) => e.stopPropagation()}
                                     className="inline-flex items-center justify-center px-3 py-2 border border-gray-200 rounded-lg hover:bg-gray-50 transition-colors text-sm font-medium text-gray-800"
                                     title="Editează"
                                   >
@@ -916,7 +918,6 @@ export default function JurnalistiPage() {
                                     type="button"
                                     onClick={() => onDelete(x.id)}
                                     onMouseDown={(e) => e.stopPropagation()}
-                                    onClickCapture={(e) => e.stopPropagation()}
                                     className="inline-flex items-center justify-center px-3 py-2 border border-red-200 text-red-700 rounded-lg hover:bg-red-50 transition-colors text-sm font-medium"
                                     title="Șterge"
                                   >
@@ -929,7 +930,6 @@ export default function JurnalistiPage() {
                                     type="button"
                                     onClick={() => saveEdit(x.id)}
                                     onMouseDown={(e) => e.stopPropagation()}
-                                    onClickCapture={(e) => e.stopPropagation()}
                                     disabled={!editDraft.nume?.trim()}
                                     className="inline-flex items-center justify-center px-3 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 transition-colors text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
                                     title="Salvează"
@@ -940,7 +940,6 @@ export default function JurnalistiPage() {
                                     type="button"
                                     onClick={cancelEdit}
                                     onMouseDown={(e) => e.stopPropagation()}
-                                    onClickCapture={(e) => e.stopPropagation()}
                                     className="inline-flex items-center justify-center px-3 py-2 border border-gray-200 rounded-lg hover:bg-gray-50 transition-colors text-sm font-medium text-gray-800"
                                     title="Renunță"
                                   >
@@ -1104,7 +1103,8 @@ export default function JurnalistiPage() {
                       </div>
                     )}
                     
-                    <div className="flex gap-2">
+                    {/* Card click opens the details page; the action buttons must not. */}
+                    <div className="flex gap-2" onClick={(e) => e.stopPropagation()}>
                       <Link 
                         href={`/acreditari/creaza?from=${x.id}`} 
                         onClick={(e) => e.stopPropagation()}
@@ -1123,7 +1123,6 @@ export default function JurnalistiPage() {
                             type="button"
                             onClick={() => startEdit(x)}
                             onMouseDown={(e) => e.stopPropagation()}
-                            onClickCapture={(e) => e.stopPropagation()}
                             className="inline-flex items-center justify-center px-3 py-2 border border-gray-200 rounded-lg hover:bg-gray-50 transition-colors text-sm font-medium text-gray-800"
                             title="Editează"
                           >
@@ -1133,7 +1132,6 @@ export default function JurnalistiPage() {
                             type="button"
                             onClick={() => onDelete(x.id)}
                             onMouseDown={(e) => e.stopPropagation()}
-                            onClickCapture={(e) => e.stopPropagation()}
                             className="inline-flex items-center justify-center px-3 py-2 border border-red-200 text-red-700 rounded-lg hover:bg-red-50 transition-colors text-sm font-medium"
                             title="Șterge"
                           >
@@ -1146,7 +1144,6 @@ export default function JurnalistiPage() {
                             type="button"
                             onClick={() => saveEdit(x.id)}
                             onMouseDown={(e) => e.stopPropagation()}
-                            onClickCapture={(e) => e.stopPropagation()}
                             disabled={!editDraft.nume?.trim()}
                             className="inline-flex items-center justify-center px-3 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 transition-colors text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
                             title="Salvează"
@@ -1157,7 +1154,6 @@ export default function JurnalistiPage() {
                             type="button"
                             onClick={cancelEdit}
                             onMouseDown={(e) => e.stopPropagation()}
-                            onClickCapture={(e) => e.stopPropagation()}
                             className="inline-flex items-center justify-center px-3 py-2 border border-gray-200 rounded-lg hover:bg-gray-50 transition-colors text-sm font-medium text-gray-800"
                             title="Renunță"
                           >

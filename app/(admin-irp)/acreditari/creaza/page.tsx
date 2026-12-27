@@ -25,6 +25,7 @@ import {
   isJurnalistAccreditedForYear,
   mergeLastAcreditareFields,
   normalizeJurnalistIdPart,
+  normalizeSex,
   parseAcreditareNumar,
   resolveAcreditareFieldsForStructura,
   resolveJurnalistDocId,
@@ -85,13 +86,13 @@ function SimpleForm({
   db: ReturnType<typeof initFirebase>["db"];
   auth: ReturnType<typeof initFirebase>["auth"];
   onContinueComplex: (cerereId: string) => void;
-  prefill: { nume?: string; legit?: string; redactie?: string; email?: string; telefon?: string; sex?: "F" | "M"; dataIso?: string; numar?: string; jurnalistId?: string } | null;
+  prefill: { nume?: string; legit?: string; redactie?: string; email?: string; telefon?: string; sex?: "" | "F" | "M"; dataIso?: string; numar?: string; jurnalistId?: string } | null;
   prefillKey: number;
   existingAcreditareId?: string | null;
   existingCerereId?: string | null;
 }) {
   const [nume, setNume] = useState("");
-  const [sex, setSex] = useState<"F" | "M">("F");
+  const [sex, setSex] = useState<"" | "F" | "M">("");
   const [legit, setLegit] = useState("");
   const [redactie, setRedactie] = useState("");
   const [email, setEmail] = useState("");
@@ -292,6 +293,8 @@ function SimpleForm({
   }, [jurnalisti, legit, redactie]);
 
   function applyJurnalist(j: JurnalistRecord) {
+    // The registry has no sex; don't keep the one chosen for a different person.
+    if (normalizeJurnalistIdPart(String(j.nume || "")) !== normalizeJurnalistIdPart(nume)) setSex("");
     setSelectedJurnalistId(j.id);
     setNume(String(j.nume || ""));
     setEmail(String(j.email || ""));
@@ -344,7 +347,7 @@ function SimpleForm({
   useEffect(() => {
     if (!prefill) return;
     setNume(prefill.nume || "");
-    setSex(prefill.sex === "M" ? "M" : "F");
+    setSex(prefill.sex || "");
     setLegit(prefill.legit || "");
     setRedactie(prefill.redactie || "");
     setEmail(prefill.email || "");
@@ -375,7 +378,7 @@ function SimpleForm({
           redactie: String(d?.redactie || ""),
         };
         setNume(identity.nume);
-        setSex(String(d?.sex || "").toUpperCase() === "M" ? "M" : "F");
+        setSex(normalizeSex(d?.sex));
         setLegit(identity.legit);
         setOriginalAcrIdentity(identity);
         setRedactie(identity.redactie);
@@ -414,8 +417,12 @@ function SimpleForm({
     const tel = telefon.trim();
     const chosenNumar = parseAcreditareNumar(numarText);
 
-    if (!nn || !sx || !lg || !rd || !em || !chosenNumar) {
+    if (!nn || !lg || !rd || !em || !chosenNumar) {
       setMsg("Completează toate câmpurile.");
+      return;
+    }
+    if (!sx) {
+      setMsg("Selectează sexul jurnalistului. De el depinde textul „doamna/domnul” de pe acreditare.");
       return;
     }
 
@@ -684,6 +691,7 @@ function SimpleForm({
       const createdCerere = await addDoc(collection(db, "CereriAcreditare"), cererePayload);
       const cerereId = createdCerere.id;
       setLastCerereId(cerereId);
+      setSex(""); // the form stays filled in for the next cerere; sex must be chosen again
       acrLog("creaza-simple", "ok", { mode: "create", cerereId, numar: numarFormatted });
       setMsg("Cerere salvată. Status: În așteptare. O poți aproba/respinge din „Cereri acreditare”.");
     } catch (e: any) {
@@ -809,9 +817,10 @@ function SimpleForm({
             <label className="block text-sm font-medium text-gray-700 mb-1">Sex *</label>
             <select
               value={sex}
-              onChange={(e) => setSex(e.target.value === "M" ? "M" : "F")}
+              onChange={(e) => setSex(normalizeSex(e.target.value))}
               className="w-full border border-gray-300 rounded-xl px-4 py-3 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white"
             >
+              <option value="">Selectează</option>
               <option value="F">F (doamna)</option>
               <option value="M">M (domnul)</option>
             </select>
@@ -929,7 +938,7 @@ export default function CreeazaAcreditarePage() {
     redactie?: string;
     email?: string;
     telefon?: string;
-    sex?: "F" | "M";
+    sex?: "" | "F" | "M";
     dataIso?: string;
     numar?: string;
     jurnalistId?: string;
@@ -1044,14 +1053,13 @@ export default function CreeazaAcreditarePage() {
         const acreditareNumar = fields.numar;
         const acreditareData = fields.data;
         const dataIso = isoFromDdMmYyyy(acreditareData);
-        const sex = String(d?.jurnalist?.sex || "").toUpperCase() === "M" ? "M" : "F";
         setSimplePrefill({
           nume: String(d?.jurnalist?.numePrenume || ""),
           legit: String(d?.jurnalist?.legitimatie?.numar || ""),
           redactie: String(d?.media?.denumire || ""),
           email: String(d?.jurnalist?.email || ""),
           telefon: String(d?.jurnalist?.telefon?.mobil || ""),
-          sex,
+          sex: normalizeSex(d?.jurnalist?.sex),
           dataIso: dataIso && /^\d{4}-\d{2}-\d{2}$/.test(dataIso) ? dataIso : undefined,
           numar: acreditareNumar || undefined,
         });

@@ -13,6 +13,7 @@ import {
   acreditareMatchesJurnalist,
   buildJurnalistDocId,
   buildStructuraKey,
+  isCompatibleJurnalistRecord,
   yearFromDateLabel,
   type JurnalistMatchFields,
 } from "@/lib/acreditari";
@@ -252,7 +253,10 @@ export async function deleteIssuedAcreditare(args: {
       redactie: acr.redactie ?? undefined,
     });
     const preferred = jurnalistiSnap.docs.find((d) => d.id === preferredId);
-    if (preferred) matchedJurnalisti = [{ id: preferred.id, ...(preferred.data() as any) }];
+    // The preferred id is usually the legitimație number, which someone else may also have.
+    if (preferred && isCompatibleJurnalistRecord(preferred.data() as any, acr)) {
+      matchedJurnalisti = [{ id: preferred.id, ...(preferred.data() as any) }];
+    }
   }
 
   const ops: BatchOp[] = [{ kind: "delete", ref: acrRef }];

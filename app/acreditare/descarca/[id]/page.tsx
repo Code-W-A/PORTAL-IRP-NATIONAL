@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import { acrLog, acrLogError } from "@/lib/acreditareClientLog";
 
@@ -10,32 +10,38 @@ const PDF_TOKEN_HEADER = "x-acreditare-download-token";
 function DescarcaInner() {
   const params = useParams<{ id: string }>();
   const search = useSearchParams();
+  const rawId = String(params?.id || "").trim();
+  const judetId = String(search.get("judetId") || "").toUpperCase();
+  const structuraId = String(search.get("structuraId") || "").toUpperCase();
+  const tokenRef = useRef<string | null>(null);
   const [status, setStatus] = useState<"loading" | "ok" | "error">("loading");
   const [message, setMessage] = useState("Se pregătește descărcarea…");
 
+  // Depend on plain strings, not on `search`: dropping the hash below makes Next return a new
+  // searchParams object, which would cancel this download and restart it without the token.
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const id = decodeURIComponent(String(params?.id || "").trim());
-        const judetId = String(search.get("judetId") || "").toUpperCase();
-        const structuraId = String(search.get("structuraId") || "").toUpperCase();
+        const id = decodeURIComponent(rawId);
         acrLog("descarca", "start", { acreditareId: id || null, judetId, structuraId });
         if (!id || !judetId || !structuraId) {
           throw new Error("Link incomplet (lipsesc parametrii).");
         }
 
-        const rawHash = typeof window !== "undefined" ? String(window.location.hash || "").replace(/^#/, "") : "";
-        let token = "";
-        if (rawHash.startsWith("t=")) token = decodeURIComponent(rawHash.slice(2));
-        else if (rawHash) token = decodeURIComponent(rawHash);
+        // The hash can be read only once, so keep the token in case the effect runs again.
+        if (tokenRef.current === null) {
+          const rawHash = String(window.location.hash || "").replace(/^#/, "");
+          tokenRef.current = decodeURIComponent(rawHash.startsWith("t=") ? rawHash.slice(2) : rawHash);
 
-        // Drop hash from address bar so copy/share / history retain less secret material.
-        try {
-          const clean = `${window.location.pathname}${window.location.search}`;
-          window.history.replaceState(null, "", clean);
-        } catch {}
+          // Drop hash from address bar so copy/share / history retain less secret material.
+          try {
+            const clean = `${window.location.pathname}${window.location.search}`;
+            window.history.replaceState(null, "", clean);
+          } catch {}
+        }
 
+        const token = tokenRef.current;
         if (!token) throw new Error("Link invalid sau incomplet (token lipsă).");
 
         const qs = new URLSearchParams({
@@ -75,7 +81,7 @@ function DescarcaInner() {
       } catch (e: any) {
         if (cancelled) return;
         acrLogError("descarca", "failed", e, {
-          acreditareId: String(params?.id || ""),
+          acreditareId: rawId,
         });
         setStatus("error");
         setMessage(typeof e?.message === "string" ? e.message : "Eroare la descărcare.");
@@ -84,7 +90,7 @@ function DescarcaInner() {
     return () => {
       cancelled = true;
     };
-  }, [params?.id, search]);
+  }, [rawId, judetId, structuraId]);
 
   return (
     <div className="max-w-md w-full rounded-2xl border border-gray-200 bg-white shadow-sm p-6">

@@ -12,6 +12,7 @@ import {
   buildStructuraKey,
   resolveJurnalistDocIdFromCerereAsync,
   acreditareDocIdForCerere,
+  resolveAcreditareFieldsForStructura,
   resolveAcreditareIdForStructura,
   cerereHasJurnalistIdentity,
   yearFromDateLabel,
@@ -23,7 +24,7 @@ import {
 import {
   deleteAcreditareDocAdmin,
   findSameYearIssuedAcreditare,
-  maxIssuedAcreditareNumar,
+  scanIssuedAcreditareNumere,
 } from "@/lib/server/acreditareDuplicateGuard";
 import { buildPublicAcreditarePdfUrl } from "@/lib/server/acreditarePdfToken";
 import {
@@ -206,11 +207,9 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     const emailIn = String(jurnalist?.email || "").trim();
     const telefonIn = String(jurnalist?.telefon?.mobil || jurnalist?.telefon?.fix || "").trim();
     const redactieIn = String(media?.denumire || "").trim();
-    const cerereNumar = String((cerere as any)?.acreditare?.numar || "").trim();
-    const cerereData = String((cerere as any)?.acreditare?.data || "").trim();
+    // Same number/date that Cereri and the PDF already show for this structura.
+    const { numar: cerereNumar, data: cerereData } = resolveAcreditareFieldsForStructura(cerere, currentKey);
     const acrData = dataOverride || cerereData || ddmmyyyy(new Date());
-    const structuraKeys = Array.isArray((cerere as any).structuraKeys) ? (cerere as any).structuraKeys : [];
-    const isMultiStructura = structuraKeys.length > 1;
     const accreditationYear = yearFromDateLabel(acrData) || new Date().getFullYear();
     const acreditareDocId = acreditareDocIdForCerere(id, currentKey);
 
@@ -280,7 +279,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       const recoverNumar =
         String(existingByDeterministicId.numar || "").trim() ||
         numarOverride ||
-        (!isMultiStructura ? cerereNumar : "") ||
+        cerereNumar ||
         `ACR-${accreditationYear}-${id.slice(0, 6).toUpperCase()}`;
       const recoverData = String(existingByDeterministicId.data || "").trim() || acrData;
       log("acreditare_exists", { acreditareId: acreditareDocId, numar: recoverNumar, data: recoverData });
@@ -366,34 +365,28 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
 
     // Allocate only after confirming no issued doc for this cerere.
     // Floor from max issued numar so Settings counter cannot lag behind Lista.
-    let maxFromDocs = 0;
+    let issued = { taken: new Set<number>(), max: 0 };
     try {
-      maxFromDocs = await maxIssuedAcreditareNumar({ judetId, structuraId });
+      issued = await scanIssuedAcreditareNumere({ judetId, structuraId });
     } catch (e: any) {
-      logErr("max_issued_scan_failed", { message: String(e?.message || e || "error") });
+      logErr("issued_numere_scan_failed", { message: String(e?.message || e || "error") });
     }
 
-    let numar = numarOverride || "";
+    // Keep the number reserved on the cerere even when it is below the issued max: cereri are not
+    // approved in the order they were created. Replace it only if another certificate already has it.
+    const fromCerere = parseAcreditareNumar(cerereNumar);
+    const cerereNumarTaken = fromCerere != null && issued.taken.has(fromCerere);
+    let numar = numarOverride || (cerereNumarTaken ? "" : cerereNumar);
+    let replacedNumar: string | null = null;
     if (!numar) {
-      if (!isMultiStructura && cerereNumar) {
-        const fromCerere = parseAcreditareNumar(cerereNumar);
-        if (fromCerere != null && maxFromDocs > 0 && fromCerere <= maxFromDocs) {
-          // Cerere reserved a stale number — allocate fresh above issued max.
-          const settingsPath = `Judete/${judetId}/Structuri/${structuraId}/Settings/general`;
-          const next = await firestoreAllocateNextAcreditareNumar(settingsPath, idToken, {
-            floor: maxFromDocs,
-          });
-          numar = String(next);
-          log("numar_cerere_stale_reallocated", { cerereNumar, numar, maxFromDocs });
-        } else {
-          numar = cerereNumar;
-        }
-      } else {
-        const settingsPath = `Judete/${judetId}/Structuri/${structuraId}/Settings/general`;
-        const next = await firestoreAllocateNextAcreditareNumar(settingsPath, idToken, {
-          floor: maxFromDocs,
-        });
-        numar = String(next);
+      const settingsPath = `Judete/${judetId}/Structuri/${structuraId}/Settings/general`;
+      const next = await firestoreAllocateNextAcreditareNumar(settingsPath, idToken, {
+        floor: issued.max,
+      });
+      numar = String(next);
+      if (cerereNumarTaken) {
+        replacedNumar = cerereNumar;
+        log("numar_cerere_taken_reallocated", { cerereNumar, numar, maxFromDocs: issued.max });
       }
     }
     if (!numar) {
@@ -597,6 +590,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     return NextResponse.json({
       ok: true,
       acreditareId,
+      numar,
+      replacedNumar,
       requestId,
       email: {
         to: to || null,

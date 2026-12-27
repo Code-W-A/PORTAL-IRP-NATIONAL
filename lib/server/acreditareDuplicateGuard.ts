@@ -69,23 +69,26 @@ export async function findSameYearIssuedAcreditare(args: {
   }
 }
 
-/** Max numeric `numar` across issued Acreditari (floor for allocate). */
-export async function maxIssuedAcreditareNumar(args: {
+/** Numeric `numar` values across issued Acreditari: which are taken, and the max (floor for allocate). */
+export async function scanIssuedAcreditareNumere(args: {
   judetId: string;
   structuraId: string;
-}): Promise<number> {
+}): Promise<{ taken: Set<number>; max: number }> {
+  const taken = new Set<number>();
+  let max = 0;
   const judetId = String(args.judetId || "").toUpperCase();
   const structuraId = String(args.structuraId || "").toUpperCase();
-  if (!judetId || !structuraId) return 0;
+  if (!judetId || !structuraId) return { taken, max };
 
   const { db } = getFirebaseAdmin();
   const snap = await db.collection(`Judete/${judetId}/Structuri/${structuraId}/Acreditari`).get();
-  let max = 0;
   for (const d of snap.docs) {
     const n = parseAcreditareNumar((d.data() as any)?.numar);
-    if (n != null && n > max) max = n;
+    if (n == null) continue;
+    taken.add(n);
+    if (n > max) max = n;
   }
-  return max;
+  return { taken, max };
 }
 
 export async function deleteAcreditareDocAdmin(args: {

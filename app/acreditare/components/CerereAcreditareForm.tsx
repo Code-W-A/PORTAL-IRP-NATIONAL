@@ -19,6 +19,7 @@ import { SignaturePad } from "./SignaturePad";
 import { StructuraOption, StructuriMultiSelect } from "./StructuriMultiSelect";
 import {
   normalizeLegitimatieAttachments,
+  normalizeSex,
   parseAcreditareNumar,
   resolveAcreditareFieldsForStructura,
 } from "@/lib/acreditari";
@@ -148,7 +149,7 @@ export function CerereAcreditareForm({
 
   // Date personale jurnalist
   const [numePrenume, setNumePrenume] = useState("");
-  const [sex, setSex] = useState<"F" | "M">("F");
+  const [sex, setSex] = useState<"" | "F" | "M">("");
   const [dataNasterii, setDataNasterii] = useState("");
   const [locNastere, setLocNastere] = useState("");
   const [cetatenie, setCetatenie] = useState("Română");
@@ -243,7 +244,7 @@ export function CerereAcreditareForm({
 
         // Jurnalist
         setNumePrenume(String(d?.jurnalist?.numePrenume || ""));
-        setSex(String(d?.jurnalist?.sex || "F").toUpperCase() === "M" ? "M" : "F");
+        setSex(normalizeSex(d?.jurnalist?.sex));
         setDataNasterii(String(d?.jurnalist?.dataNasterii || "") || "");
         setLocNastere(String(d?.jurnalist?.locNastere || ""));
         setCetatenie(String(d?.jurnalist?.cetatenie || "Română"));
@@ -458,6 +459,7 @@ export function CerereAcreditareForm({
     if (selectedStructKeys.length === 0) return false;
     if (!institutieDenumire.trim()) return false;
     if (!numePrenume.trim()) return false;
+    if (!sex) return false;
     if (!nrLegitimatie.trim()) return false;
     const hasLegitimatie = legitimatieFiles.length > 0 || existingLegitimatieCount > 0;
     if (!hasLegitimatie) return false;
@@ -483,6 +485,7 @@ export function CerereAcreditareForm({
     selectedStructKeys,
     institutieDenumire,
     numePrenume,
+    sex,
     nrLegitimatie,
     legitimatieFiles,
     existingLegitimatieCount,
@@ -1037,9 +1040,10 @@ export function CerereAcreditareForm({
                 </label>
                 <select
                   value={sex}
-                  onChange={(e) => setSex(e.target.value === "M" ? "M" : "F")}
+                  onChange={(e) => setSex(normalizeSex(e.target.value))}
                   className="w-full border border-gray-300 rounded-xl px-4 py-3 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
                 >
+                  <option value="">Selectează</option>
                   <option value="F">F (doamna)</option>
                   <option value="M">M (domnul)</option>
                 </select>
@@ -1222,7 +1226,7 @@ export function CerereAcreditareForm({
 
         <div className="flex flex-col sm:flex-row gap-3 sm:items-center sm:justify-between">
           <div className="text-sm text-gray-600">
-            Câmpuri obligatorii: Structuri, Denumire instituție, Nume, Nr. legitimație, Upload legitimație
+            Câmpuri obligatorii: Structuri, Denumire instituție, Nume, Sex, Nr. legitimație, Upload legitimație
             {!isAdminSingle ? ", Semnătură" : ""}
             {!isAdminSingle ? ", GDPR" : ""}.
           </div>
