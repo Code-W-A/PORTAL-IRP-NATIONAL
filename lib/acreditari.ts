@@ -74,6 +74,9 @@ export type CerereAcreditare = {
 
   attachmentsUploadedAt?: Timestamp;
 
+  /** "Nr." and "Data" at the bottom of the official form (YYYY-MM-DD); not the accreditation number. */
+  formular?: { numar?: string; data?: string | null };
+
   /** Optional: used by admin flows to store the accreditation certificate number/date to be used at approve time. */
   acreditare?: {
     numar?: string;
@@ -102,6 +105,19 @@ export function normalizeLegitimatieAttachments(
   if (Array.isArray(legit)) return legit.filter(Boolean);
   if (typeof legit === "object" && typeof legit.path === "string") return [legit as CerereAttachmentFile];
   return [];
+}
+
+export const MAX_LEGITIMATIE_FISIERE = 2;
+/** A Firestore document holds at most 1 MiB, name and other fields included. */
+export const MAX_FISIER_BYTES = 950_000;
+
+export function cereriFisierPath(cerereId: string, fisier: string): string {
+  return `CereriAcreditare/${cerereId}/Fisiere/${fisier}`;
+}
+
+/** Older requests may point to Firebase Storage ("cereri-acreditare/..."). */
+export function isCerereFisierInFirestore(path: string): boolean {
+  return path.startsWith("CereriAcreditare/");
 }
 
 export type JurnalistIdentityInput = {
@@ -218,9 +234,23 @@ export function buildJurnalistDocIdFromCerere(cerere: Pick<CerereAcreditare, "ju
   return buildJurnalistDocId(jurnalistIdentityFromCerere(cerere), cerereId);
 }
 
+/** True when both have the same press card number, e-mail or phone. */
+export function sharesJurnalistKey(
+  a: JurnalistMatchFields | null | undefined,
+  b: JurnalistMatchFields | null | undefined
+): boolean {
+  const same = (x: string, y: string) => Boolean(x) && x === y;
+  return (
+    same(normalizeJurnalistIdPart(String(a?.legit || "")), normalizeJurnalistIdPart(String(b?.legit || ""))) ||
+    same(normalizeJurnalistEmail(a?.email), normalizeJurnalistEmail(b?.email)) ||
+    same(normalizeJurnalistTelefon(a?.telefon), normalizeJurnalistTelefon(b?.telefon))
+  );
+}
+
 /**
  * True when an existing registry doc can safely receive the incoming identity (same person).
- * Different email/telefon/nume (when both sides have values) ⇒ collision / different person.
+ * Same name plus a shared legitimație/email/telefon ⇒ same person, who changed the other contacts.
+ * Otherwise different email/telefon/nume (when both sides have values) ⇒ collision / different person.
  */
 export function isCompatibleJurnalistRecord(
   existing: JurnalistMatchFields | null | undefined,
@@ -230,10 +260,12 @@ export function isCompatibleJurnalistRecord(
 
   const eEmail = normalizeJurnalistEmail(existing.email);
   const iEmail = normalizeJurnalistEmail(incoming.email);
-  if (eEmail && iEmail && eEmail !== iEmail) return false;
-
   const eTel = normalizeJurnalistTelefon(existing.telefon);
   const iTel = normalizeJurnalistTelefon(incoming.telefon);
+
+  if (sharesJurnalistKey(existing, incoming) && sameFullName(existing.nume, incoming.nume)) return true;
+
+  if (eEmail && iEmail && eEmail !== iEmail) return false;
   if (eTel && iTel && eTel !== iTel) return false;
 
   const eNume = normalizeJurnalistIdPart(String(existing.nume || ""));
@@ -369,7 +401,7 @@ export function buildJurnalistMovePayload(
   };
 }
 
-/** Stored sex as "F" / "M"; "" when missing (older docs), so forms ask for it instead of guessing. */
+/** Stored sex as "F" / "M"; "" when missing, so the certificate says "doamna/domnul" instead of guessing. */
 export function normalizeSex(value: unknown): "" | "F" | "M" {
   const s = String(value || "").trim().toUpperCase();
   return s === "F" || s === "M" ? s : "";
@@ -444,6 +476,11 @@ function namesConflict(a?: string | null, b?: string | null): boolean {
   if (!x.size || !y.size) return false;
   const [shorter, longer] = x.size <= y.size ? [x, y] : [y, x];
   return [...shorter].some((word) => !longer.has(word));
+}
+
+/** Same first and last name; a single shared word ("Ion") is not enough. */
+function sameFullName(a?: string | null, b?: string | null): boolean {
+  return Math.min(nameWords(a).size, nameWords(b).size) >= 2 && !namesConflict(a, b);
 }
 
 /**
@@ -539,6 +576,74 @@ export function yearFromDateLabel(value?: string | null): number | null {
   m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (m) return Number(m[1]);
   return null;
+}
+
+/** Today in the user's time zone, as YYYY-MM-DD. */
+export function isoToday(): string {
+  const d = new Date();
+  return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
+}
+
+/** Certificates keep their date as DD/MM/YYYY; date inputs work with YYYY-MM-DD. */
+export function ddmmyyyySlashFromIso(iso: string): string {
+  return String(iso || "").trim().replace(/^(\d{4})-(\d{2})-(\d{2})$/, "$3/$2/$1");
+}
+
+export function isoFromDdMmYyyy(value: string): string {
+  return String(value || "").trim().replace(/^(\d{2})\/(\d{2})\/(\d{4})$/, "$3-$2-$1");
+}
+
+/**
+ * Numbering restarts from 1 every calendar year, by the date on the certificate.
+ * Up to 2026 there was a single counter without a year; certificates dated then stay on it.
+ */
+const LAST_YEAR_ON_OLD_COUNTER = 2026;
+
+/** Field on Settings/general with the last number given to certificates dated in `year`. */
+export function acreditareCounterField(year: number): string {
+  return year > LAST_YEAR_ON_OLD_COUNTER ? `acreditareLastNumar${year}` : "acreditareLastNumar";
+}
+
+export function lastNumarFromSettings(settings: unknown, year: number): number {
+  const v = (settings as Record<string, unknown> | null | undefined)?.[acreditareCounterField(year)];
+  return typeof v === "number" && Number.isFinite(v) ? v : 0;
+}
+
+/** On the old counter the first number is typed in by hand; a yearly counter always starts at 1. */
+export function numberingStartsAtOne(year: number): boolean {
+  return year > LAST_YEAR_ON_OLD_COUNTER;
+}
+
+/** Numbers already on issued certificates dated in `year`. Undated ones count for the old series. */
+export function issuedNumereForYear(
+  acreditari: Array<{ numar?: unknown; data?: unknown }>,
+  year: number
+): { taken: Set<number>; max: number } {
+  const taken = new Set<number>();
+  let max = 0;
+  for (const a of acreditari) {
+    const n = parseAcreditareNumar(a?.numar);
+    if (n == null) continue;
+    const y = yearFromDateLabel(String(a?.data || ""));
+    if (y == null ? year > LAST_YEAR_ON_OLD_COUNTER : y !== year) continue;
+    taken.add(n);
+    if (n > max) max = n;
+  }
+  return { taken, max };
+}
+
+/** What the forms load to propose a number: the structure's settings and its issued certificates. */
+export type AcreditareNumbering = {
+  settings: Record<string, unknown>;
+  acreditari: Array<{ numar?: unknown; data?: unknown }>;
+};
+
+export function lastUsedNumar(numbering: AcreditareNumbering | null, year: number): number {
+  if (!numbering) return 0;
+  return Math.max(
+    lastNumarFromSettings(numbering.settings, year),
+    issuedNumereForYear(numbering.acreditari, year).max
+  );
 }
 
 /** Coerce registry / import year values (number or "2026") into a calendar year. */

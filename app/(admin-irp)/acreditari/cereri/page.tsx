@@ -28,7 +28,13 @@ import {
 import { initFirebase } from "@/lib/firebase";
 import { getTenantContext } from "@/lib/tenant";
 import type { CerereAcreditare, CerereStatus } from "@/lib/acreditari";
-import { normalizeLegitimatieAttachments, resolveAcreditareFieldsForStructura } from "@/lib/acreditari";
+import {
+  isCerereFisierInFirestore,
+  normalizeLegitimatieAttachments,
+  resolveAcreditareFieldsForStructura,
+  resolveAcreditareIdForStructura,
+} from "@/lib/acreditari";
+import { citesteFisierCerere } from "@/lib/acreditariFisiere";
 import { acrLog, acrLogError } from "@/lib/acreditareClientLog";
 
 type CerereRow = {
@@ -63,6 +69,14 @@ function statusCls(s: CerereStatus) {
       return "bg-red-50 border-red-200 text-red-900";
   }
 }
+
+/** Why the journalist did not get the email, although the accreditation was issued. */
+const EMAIL_NETRIMIS: Record<string, string> = {
+  missing_recipient: "cererea nu are adresă de e-mail",
+  missing_smtp: "pe server nu este setat contul de e-mail (SMTP_USER și SMTP_PASS)",
+  missing_link_secret: "pe server lipsește setarea ACREDITARE_PDF_TOKEN_SECRET",
+  send_failed: "trimiterea a eșuat. Verifică adresa, apoi folosește „Retrimite email”",
+};
 
 function safeFileName(name: string): string {
   return String(name || "fisier")
@@ -140,7 +154,7 @@ export default function CereriAcreditareAdminPage() {
   function showToast(message: string, type: "success" | "info" | "error" = "success") {
     setToast({ type, message });
     if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(null), 4500);
+    toastTimer.current = setTimeout(() => setToast(null), type === "error" ? 12000 : 4500);
   }
 
   async function load() {
@@ -193,14 +207,17 @@ export default function CereriAcreditareAdminPage() {
     return counts;
   }, [rows, currentKey]);
 
-  async function downloadStorage(path: string, nameHint?: string) {
-    const key = `storage:${path}`;
+  async function readStorageFile(path: string): Promise<Blob> {
+    const res = await fetch(await getDownloadURL(storageRef(storage, path)));
+    if (!res.ok) throw new Error("download_failed");
+    return res.blob();
+  }
+
+  async function downloadFisier(path: string, nameHint?: string) {
+    const key = `fisier:${path}`;
     setDownloadingKey(key);
     try {
-      const url = await getDownloadURL(storageRef(storage, path));
-      const res = await fetch(url);
-      if (!res.ok) throw new Error("download_failed");
-      const blob = await res.blob();
+      const blob = isCerereFisierInFirestore(path) ? await citesteFisierCerere(db, path) : await readStorageFile(path);
       const objUrl = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = objUrl;
@@ -371,6 +388,9 @@ export default function CereriAcreditareAdminPage() {
       } else if (action === "approve" && data?.email?.sent) {
         const to = String(data?.email?.to || "").trim();
         showToast(`Email transmis cu succes către ${to || "jurnalist"}.`, "success");
+      } else if (action === "approve") {
+        const motiv = EMAIL_NETRIMIS[data?.email?.skipReason] || EMAIL_NETRIMIS.send_failed;
+        showToast(`Acreditarea a fost emisă, dar e-mailul nu a plecat: ${motiv}.`, "error");
       } else if (action === "reject" && data?.alreadyRejected) {
         showToast("Cererea era deja respinsă.", "info");
       }
@@ -560,9 +580,13 @@ export default function CereriAcreditareAdminPage() {
 
                   <div className="flex items-center gap-2 flex-wrap">
                     <Link
-                      href={`/acreditari/creaza?tab=cerere&cerereId=${encodeURIComponent(r.id)}`}
+                      href={
+                        st === "approved"
+                          ? `/acreditari/creaza?edit=${encodeURIComponent(resolveAcreditareIdForStructura(r.data, currentKey, r.id))}`
+                          : `/acreditari/creaza?tab=cerere&cerereId=${encodeURIComponent(r.id)}`
+                      }
                       className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-gray-200 hover:bg-gray-50 text-gray-700 transition-colors text-sm font-medium"
-                      title="Editează cererea în formularul complex"
+                      title={st === "approved" ? "Editează acreditarea emisă" : "Editează cererea în formularul complex"}
                     >
                       <Pencil size={14} />
                       Editează
@@ -654,12 +678,12 @@ export default function CereriAcreditareAdminPage() {
                           <button
                             key={`${r.id}:${f.path}:${idx}`}
                             type="button"
-                            onClick={() => downloadStorage(f.path, f.name || `legitimatie_${idx + 1}.jpg`)}
+                            onClick={() => downloadFisier(f.path, f.name || `legitimatie_${idx + 1}.jpg`)}
                             className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-gray-200 hover:bg-gray-50 text-gray-700 transition-colors text-sm font-medium"
-                            disabled={downloadingKey === `storage:${f.path}`}
+                            disabled={downloadingKey === `fisier:${f.path}`}
                             title="Descarcă imagine legitimație"
                           >
-                            {downloadingKey === `storage:${f.path}` ? <Loader2 className="animate-spin" size={14} /> : <Download size={14} />}
+                            {downloadingKey === `fisier:${f.path}` ? <Loader2 className="animate-spin" size={14} /> : <Download size={14} />}
                             Legit {idx + 1}
                           </button>
                         ))
@@ -670,12 +694,12 @@ export default function CereriAcreditareAdminPage() {
                       {sigPath ? (
                         <button
                           type="button"
-                          onClick={() => downloadStorage(sigPath, `semnatura_${nume || r.id}.png`)}
+                          onClick={() => downloadFisier(sigPath, `semnatura_${nume || r.id}.png`)}
                           className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-gray-200 hover:bg-gray-50 text-gray-700 transition-colors text-sm font-medium"
-                          disabled={downloadingKey === `storage:${sigPath}`}
+                          disabled={downloadingKey === `fisier:${sigPath}`}
                           title="Descarcă semnătura"
                         >
-                          {downloadingKey === `storage:${sigPath}` ? <Loader2 className="animate-spin" size={14} /> : <Download size={14} />}
+                          {downloadingKey === `fisier:${sigPath}` ? <Loader2 className="animate-spin" size={14} /> : <Download size={14} />}
                           Semnătură
                         </button>
                       ) : null}

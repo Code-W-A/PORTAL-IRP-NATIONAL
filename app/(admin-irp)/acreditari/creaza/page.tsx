@@ -1,13 +1,14 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { getTenantContext } from "@/lib/tenant";
 import { FileText, Link2, Check, Copy, ExternalLink, Search, Loader2, X, Users } from "lucide-react";
-import { CerereAcreditareForm, type CerereAcreditarePrefill } from "@/app/acreditare/components/CerereAcreditareForm";
+import { CerereAcreditareForm } from "@/app/acreditare/components/CerereAcreditareForm";
 import { initFirebase } from "@/lib/firebase";
 import {
   addDoc,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -18,19 +19,30 @@ import {
 } from "firebase/firestore";
 import { useAuth } from "@/app/(admin-irp)/providers/AuthProvider";
 import {
+  acreditareCounterField,
   buildJurnalistDocId,
   buildJurnalistMovePayload,
   buildStructuraKey,
+  ddmmyyyySlashFromIso,
   isCompatibleJurnalistRecord,
   isJurnalistAccreditedForYear,
+  isoFromDdMmYyyy,
+  isoToday,
+  lastNumarFromSettings,
+  lastUsedNumar,
   mergeLastAcreditareFields,
   normalizeJurnalistIdPart,
   normalizeSex,
   parseAcreditareNumar,
   resolveAcreditareFieldsForStructura,
+  resolveAcreditareIdForStructura,
   resolveJurnalistDocId,
+  sharesJurnalistKey,
+  yearFromDateLabel,
+  type AcreditareNumbering,
 } from "@/lib/acreditari";
 import { acrLog, acrLogError, acrWarn } from "@/lib/acreditareClientLog";
+import { cerereDinFormular, FORMULAR_GOL } from "@/lib/formularAcreditare";
 import {
   findJurnalistiMatchingAcreditare,
   recalcJurnalistLastAcreditare,
@@ -42,28 +54,6 @@ type JurnalistRecord = { id: string; nume?: string; email?: string; telefon?: st
 
 function normalizeRedactieValue(s: string) {
   return normalizeJurnalistIdPart(String(s || "").toLowerCase());
-}
-
-function ddmmyyyySlashFromIso(iso: string) {
-  const s = String(iso || "").trim();
-  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!m) return s;
-  return `${m[3]}/${m[2]}/${m[1]}`;
-}
-
-function isoFromDdMmYyyy(v: string): string {
-  const s = String(v || "").trim();
-  const m = s.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
-  if (m) return `${m[3]}-${m[2]}-${m[1]}`;
-  return s;
-}
-
-function isoToday() {
-  const d = new Date();
-  const yyyy = String(d.getFullYear());
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
-  return `${yyyy}-${mm}-${dd}`;
 }
 
 function safeFileName(name: string): string {
@@ -98,10 +88,25 @@ function SimpleForm({
   const [email, setEmail] = useState("");
   const [telefon, setTelefon] = useState("");
   const [dataIso, setDataIso] = useState<string>(isoToday());
-  const [nextNumar, setNextNumar] = useState<number | null>(null);
+  const [numbering, setNumbering] = useState<AcreditareNumbering | null>(null);
   const [numarLoading, setNumarLoading] = useState(false);
-  const [maxFromDocs, setMaxFromDocs] = useState(0);
   const [numarText, setNumarText] = useState("");
+  /** Number of the cerere/acreditare being edited; it only holds for the year it was given in. */
+  const [ownNumar, setOwnNumar] = useState<{ numar: string; year: number } | null>(null);
+
+  // Every year has its own series, so the proposed number follows the date.
+  const certYear = yearFromDateLabel(dataIso) ?? new Date().getFullYear();
+  const lastNumar = useMemo(() => lastUsedNumar(numbering, certYear), [numbering, certYear]);
+  const nextNumar = numbering ? lastNumar + 1 : null;
+  const proposedNumar = ownNumar?.year === certYear ? ownNumar.numar : nextNumar ? String(nextNumar) : "";
+  const proposedNumarRef = useRef("");
+  useEffect(() => {
+    if (!proposedNumar) return;
+    const previous = proposedNumarRef.current;
+    proposedNumarRef.current = proposedNumar;
+    // Keep a number typed by hand.
+    setNumarText((text) => (!text || text === previous ? proposedNumar : text));
+  }, [proposedNumar]);
 
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -164,11 +169,15 @@ function SimpleForm({
 
     if (boundSelectedId) {
       const selectedData = existingById.get(boundSelectedId) || null;
-      if (selectedData && isCompatibleJurnalistRecord(selectedData, input)) {
+      // Editing an issued accreditation corrects its own journalist, so one contact left unchanged is
+      // enough, even when the name and another contact were corrected together.
+      const corrected = Boolean(selectedIdOverride) && sharesJurnalistKey(selectedData, input);
+      if (selectedData && (corrected || isCompatibleJurnalistRecord(selectedData, input))) {
         // Same person: keep selection unless preferred/resolved id moved (legit/email change).
+        // Looked up with the new data, or it would seem to be someone else holding the same id.
+        existingById.set(boundSelectedId, { ...selectedData, ...input });
         toId = resolveJurnalistDocId(input, existingById);
         if (toId !== boundSelectedId) fromId = boundSelectedId;
-        else toId = boundSelectedId;
       }
       // If incompatible with selection, ignore selection and use resolved toId (different person).
     }
@@ -303,46 +312,36 @@ function SimpleForm({
     setLegit(String(j.legit || ""));
   }
 
-  async function computeNextNumarPreview() {
+  async function loadNumbering() {
     if (numarLoading) return;
     setNumarLoading(true);
     try {
       const { judetId, structuraId } = getTenantContext();
       const settingsRef = doc(db, `Judete/${judetId}/Structuri/${structuraId}/Settings/general`);
       const sSnap = await getDoc(settingsRef);
-      const lastFromSettings = typeof (sSnap.data() as any)?.acreditareLastNumar === "number" ? Number((sSnap.data() as any).acreditareLastNumar) : 0;
 
       // Full collection scan — last-N by createdAt can miss older docs with higher numar.
       const acrColl = collection(doc(db, `Judete/${judetId}/Structuri/${structuraId}`), "Acreditari");
       const snap = await getDocs(acrColl);
-      let max = 0;
-      for (const d of snap.docs) {
-        const n = parseAcreditareNumar((d.data() as any)?.numar);
-        if (typeof n === "number" && Number.isFinite(n)) max = Math.max(max, n);
-      }
-      setMaxFromDocs(max);
-      const base = lastFromSettings > 0 ? lastFromSettings : (max || 0);
-      const suggested = base > 0 ? base + 1 : 1;
-      setNextNumar(suggested);
-      // prefill editable input if empty
-      setNumarText((prev) => {
-        const prevN = parseAcreditareNumar(prev);
-        if (!prevN) return String(suggested);
-        return prev;
-      });
+      setNumbering({ settings: sSnap.data() || {}, acreditari: snap.docs.map((d) => d.data()) });
     } catch {
-      // fallback
-      setMaxFromDocs(0);
-      setNextNumar(null);
+      setNumbering(null);
     } finally {
       setNumarLoading(false);
     }
   }
 
   useEffect(() => {
-    computeNextNumarPreview();
+    loadNumbering();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  function loadOwnNumar(numar: string, date: string) {
+    if (!numar) return;
+    setOwnNumar({ numar, year: yearFromDateLabel(date) ?? new Date().getFullYear() });
+    proposedNumarRef.current = numar;
+    setNumarText(numar);
+  }
 
   useEffect(() => {
     if (!prefill) return;
@@ -354,7 +353,7 @@ function SimpleForm({
     setTelefon(prefill.telefon || "");
     if (prefill.jurnalistId) setSelectedJurnalistId(prefill.jurnalistId);
     if (prefill.dataIso) setDataIso(prefill.dataIso);
-    if (prefill.numar) setNumarText(prefill.numar);
+    if (prefill.numar) loadOwnNumar(prefill.numar, prefill.dataIso || dataIso);
   }, [prefillKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -366,9 +365,12 @@ function SimpleForm({
         const { judetId, structuraId } = getTenantContext();
         const ref = doc(doc(db, `Judete/${judetId}/Structuri/${structuraId}`), "Acreditari", id);
         const snap = await getDoc(ref);
-        if (!snap.exists()) return;
-        const d = snap.data() as any;
         if (!alive) return;
+        if (!snap.exists()) {
+          setMsg("Acreditarea nu a fost găsită. Poate a fost ștearsă.");
+          return;
+        }
+        const d = snap.data() as any;
         setLoadedAcreditareId(id);
         const identity = {
           nume: String(d?.nume || ""),
@@ -384,7 +386,11 @@ function SimpleForm({
         setRedactie(identity.redactie);
         setEmail(identity.email);
         setTelefon(identity.telefon);
-        setNumarText(String(parseAcreditareNumar(d?.numar) ?? d?.numar ?? ""));
+        // Try to convert stored DD/MM/YYYY to ISO for the date input.
+        const rawDate = String(d?.data || "").trim();
+        const m = rawDate.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+        if (m) setDataIso(`${m[3]}-${m[2]}-${m[1]}`);
+        loadOwnNumar(String(parseAcreditareNumar(d?.numar) ?? d?.numar ?? ""), rawDate);
 
         // Bind registry selection so legit/email changes move the journalist instead of orphaning them.
         try {
@@ -392,12 +398,9 @@ function SimpleForm({
           if (!alive) return;
           if (matched.length > 0) setSelectedJurnalistId(matched[0].id);
         } catch {}
-
-        // Try to convert stored DD/MM/YYYY to ISO for the date input.
-        const rawDate = String(d?.data || "").trim();
-        const m = rawDate.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
-        if (m) setDataIso(`${m[3]}-${m[2]}-${m[1]}`);
-      } catch {}
+      } catch {
+        if (alive) setMsg("Nu am putut încărca acreditarea. Reîncarcă pagina.");
+      }
     })();
     return () => {
       alive = false;
@@ -407,6 +410,7 @@ function SimpleForm({
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (saving) return;
+    if (existingAcreditareId && !loadedAcreditareId) return; // would be saved as a new cerere
     setMsg(null);
 
     const nn = nume.trim();
@@ -419,10 +423,6 @@ function SimpleForm({
 
     if (!nn || !lg || !rd || !em || !chosenNumar) {
       setMsg("Completează toate câmpurile.");
-      return;
-    }
-    if (!sx) {
-      setMsg("Selectează sexul jurnalistului. De el depinde textul „doamna/domnul” de pe acreditare.");
       return;
     }
 
@@ -438,11 +438,8 @@ function SimpleForm({
     const currentKey = `${String(judetId || "").toUpperCase()}_${String(structuraId || "").toUpperCase()}`;
     const dataLabel = ddmmyyyySlashFromIso(dataIso);
     const nowTs = serverTimestamp();
-    const now = new Date();
-    const yearFromIso = (() => {
-      const m = String(dataIso || "").match(/^(\d{4})-/);
-      return m ? Number(m[1]) : now.getFullYear();
-    })();
+    const settingsRef = doc(db, `Judete/${judetId}/Structuri/${structuraId}/Settings/general`);
+    const counterField = acreditareCounterField(certYear);
 
     try {
       setSaving(true);
@@ -471,7 +468,7 @@ function SimpleForm({
           [`statusByStructura.${currentKey}.acreditareData`]: dataLabel || null,
           "media.denumire": rd,
           "jurnalist.numePrenume": nn,
-          "jurnalist.sex": sx,
+          "jurnalist.sex": sx || deleteField(),
           "jurnalist.legitimatie.numar": lg,
           "jurnalist.email": em,
           "jurnalist.telefon.mobil": tel,
@@ -482,7 +479,15 @@ function SimpleForm({
           cererePatch["acreditare.numar"] = numarFormatted;
           cererePatch["acreditare.data"] = dataLabel || null;
         }
+        if (ownNumar?.numar !== numarFormatted || ownNumar.year !== certYear) {
+          // Reserve the new number, so the next cerere is not offered the same one.
+          await runTransaction(db, async (tx) => {
+            const last = lastNumarFromSettings((await tx.get(settingsRef)).data(), certYear);
+            if (chosenNumar > last) tx.set(settingsRef, { [counterField]: chosenNumar }, { merge: true });
+          });
+        }
         await updateDoc(cerereRef, cererePatch as any);
+        setOwnNumar({ numar: numarFormatted, year: certYear });
         try {
           await upsertJurnalistRegistry(jurnalistInput);
         } catch {}
@@ -523,7 +528,7 @@ function SimpleForm({
           data: dataLabel || null,
           dataTimestamp: nowTs,
           nume: nn,
-          sex: sx,
+          sex: sx || null,
           legit: lg,
           redactie: rd,
           email: em,
@@ -534,7 +539,7 @@ function SimpleForm({
         const newJurnalistId = await upsertJurnalistRegistry(
           jurnalistInput,
           {
-            lastAcreditareYear: yearFromIso,
+            lastAcreditareYear: certYear,
             lastAcreditareNumar: numarFormatted,
           },
           boundSelectedId
@@ -582,7 +587,7 @@ function SimpleForm({
               const cererePatch: Record<string, any> = {
                 "media.denumire": rd,
                 "jurnalist.numePrenume": nn,
-                "jurnalist.sex": sx,
+                "jurnalist.sex": sx || deleteField(),
                 "jurnalist.legitimatie.numar": lg,
                 "jurnalist.email": em,
                 "jurnalist.telefon.mobil": tel,
@@ -605,20 +610,15 @@ function SimpleForm({
         return;
       }
 
-      const settingsRef = doc(db, `Judete/${judetId}/Structuri/${structuraId}/Settings/general`);
       const settingsSnap = await getDoc(settingsRef);
-      const lastFromSettings =
-        typeof (settingsSnap.data() as any)?.acreditareLastNumar === "number"
-          ? Number((settingsSnap.data() as any).acreditareLastNumar)
-          : 0;
-      const numberingFloor = Math.max(maxFromDocs || 0, lastFromSettings || 0);
+      const numberingFloor = Math.max(lastNumar, lastNumarFromSettings(settingsSnap.data(), certYear));
       if (numberingFloor > 0 && chosenNumar <= numberingFloor) {
         acrWarn("creaza-simple", "numar_too_low", { chosenNumar, numberingFloor });
-        setMsg(`Numărul de acreditare trebuie să fie mai mare decât ${numberingFloor}.`);
+        setMsg(`Numărul de acreditare trebuie să fie mai mare decât ${numberingFloor}, ultimul folosit în ${certYear}.`);
         return;
       }
 
-      // Confirm before allocating — Cancel must not advance acreditareLastNumar.
+      // Confirm before allocating — Cancel must not advance the counter.
       const okCreate = confirm("Sigur vrei să salvezi această cerere de acreditare?");
       if (!okCreate) {
         acrLog("creaza-simple", "cancelled_confirm", { mode: "create" });
@@ -627,28 +627,33 @@ function SimpleForm({
 
       const allocated = await runTransaction(db, async (tx) => {
         const sSnap = await tx.get(settingsRef);
-        const last =
-          typeof (sSnap.data() as any)?.acreditareLastNumar === "number"
-            ? Number((sSnap.data() as any).acreditareLastNumar)
-            : 0;
-        const floor = Math.max(last || 0, maxFromDocs || 0);
+        const floor = Math.max(lastNumarFromSettings(sSnap.data(), certYear), lastNumar);
         if (floor > 0 && chosenNumar <= floor) {
           throw new Error("numar_luat");
         }
-        tx.set(settingsRef, { acreditareLastNumar: Math.max(floor, chosenNumar) }, { merge: true });
+        tx.set(settingsRef, { [counterField]: chosenNumar }, { merge: true });
         return chosenNumar;
       });
-      setNextNumar(allocated + 1);
+      setNumbering((prev) => ({
+        settings: { ...prev?.settings, [counterField]: allocated },
+        acreditari: prev?.acreditari || [],
+      }));
       const numarFormatted = String(allocated);
-      setNumarText(String(allocated + 1));
+      setNumarText(""); // refilled with the next number
 
       // Upsert Jurnalist registry fields only; accreditation year/number is set at approve time.
       try {
         await upsertJurnalistRegistry(jurnalistInput);
       } catch {}
 
-      // Create CereriAcreditare in the SAME schema as complex form (minimal fields)
-      const cererePayload: any = {
+      // Same shape as the complete form; what was not asked here stays blank.
+      const cerere = cerereDinFormular({
+        ...FORMULAR_GOL,
+        text: { ...FORMULAR_GOL.text, institutie: rd, numePrenume: nn, nrLegitimatie: lg, email: em, mobil: tel },
+      });
+      const cererePayload = {
+        ...cerere,
+        jurnalist: { ...cerere.jurnalist, ...(sx && { sex: sx }) },
         structuri: [{ judetId: String(judetId || "").toUpperCase(), structuraId: String(structuraId || "").toUpperCase(), display: `${structuraId} ${judetId}` }],
         structuraKeys: [currentKey],
         statusByStructura: {
@@ -661,37 +666,13 @@ function SimpleForm({
         createdAt: nowTs,
         submittedAt: nowTs,
         acreditare: { numar: numarFormatted, data: dataLabel || null },
-        media: {
-          tip: { presaScrisa: false, tv: false, radio: false, agentie: false, online: false, altceva: false },
-          tipAltceva: "",
-          denumire: rd,
-          cui: "",
-          adresa: "",
-          email: "",
-          telefon: { fix: "", fax: "", mobil: "" },
-          website: "",
-        },
-        jurnalist: {
-          numePrenume: nn,
-          sex: sx,
-          dataNasterii: null,
-          locNastere: "",
-          cetatenie: "Română",
-          documentIdentitate: { tip: "CI", serieNumar: "" },
-          adresa: "",
-          legitimatie: { numar: lg, dataExpirare: null },
-          functie: { redactor: false, reporter: false, fotoreporter: false, cameraman: false, tehnician: false, altceva: false, altcevaText: "" },
-          email: em,
-          telefon: { fix: "", fax: "", mobil: tel },
-        },
-        consimtamant: { gdpr: true, gdprVersion: "v1", gdprAcceptedAt: nowTs },
         attachments: null,
         source: { simple: true },
       };
       const createdCerere = await addDoc(collection(db, "CereriAcreditare"), cererePayload);
       const cerereId = createdCerere.id;
       setLastCerereId(cerereId);
-      setSex(""); // the form stays filled in for the next cerere; sex must be chosen again
+      setSex(""); // the form stays filled in for the next cerere, maybe for someone else
       acrLog("creaza-simple", "ok", { mode: "create", cerereId, numar: numarFormatted });
       setMsg("Cerere salvată. Status: În așteptare. O poți aproba/respinge din „Cereri acreditare”.");
     } catch (e: any) {
@@ -814,17 +795,16 @@ function SimpleForm({
             />
           </div>
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Sex *</label>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Pe acreditare scrie</label>
             <select
               value={sex}
               onChange={(e) => setSex(normalizeSex(e.target.value))}
               className="w-full border border-gray-300 rounded-xl px-4 py-3 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white"
             >
-              <option value="">Selectează</option>
-              <option value="F">F (doamna)</option>
-              <option value="M">M (domnul)</option>
+              <option value="">doamna/domnul</option>
+              <option value="F">doamna</option>
+              <option value="M">domnul</option>
             </select>
-            <div className="text-xs text-gray-500 mt-1">Influențează textul „doamna/domnul” din PDF-ul de acreditare.</div>
           </div>
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">Nr. legitimație *</label>
@@ -883,7 +863,7 @@ function SimpleForm({
               className="w-full border border-gray-300 rounded-xl px-4 py-3 text-gray-900 placeholder:text-gray-400 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
             />
             <div className="text-xs text-gray-500 mt-1">
-              Introdu doar cifre (fără puncte). După fiecare salvare, numărul din input va fi incrementat automat cu +1.
+              Introdu doar cifre (fără puncte). După fiecare salvare, numărul din input va fi incrementat automat cu +1. Numerotarea pornește de la 1 în fiecare an, după data de mai sus.
             </div>
           </div>
         </div>
@@ -893,7 +873,7 @@ function SimpleForm({
         <div className="mt-6 flex items-center gap-2 flex-wrap">
           <button
             type="submit"
-            disabled={saving || numarLoading || !parseAcreditareNumar(numarText)}
+            disabled={saving || numarLoading || !parseAcreditareNumar(numarText) || Boolean(existingAcreditareId && !loadedAcreditareId)}
             className="inline-flex items-center gap-2 bg-blue-600 text-white px-5 py-3 rounded-xl hover:bg-blue-700 transition-colors font-medium disabled:opacity-60 disabled:cursor-not-allowed"
           >
             {saving ? <Loader2 className="animate-spin" size={16} /> : <FileText size={16} />}
@@ -1049,6 +1029,13 @@ export default function CreeazaAcreditarePage() {
         if (!alive) return;
         const { judetId, structuraId } = getTenantContext();
         const currentKey = buildStructuraKey(judetId, structuraId);
+        if (d?.statusByStructura?.[currentKey]?.status === "approved") {
+          // From the issued accreditation, the cerere and the journalist are updated along with it.
+          setEditAcreditareId(resolveAcreditareIdForStructura(d, currentKey, editCerereId));
+          setEditCerereId(null);
+          setActiveTab("simplu");
+          return;
+        }
         const fields = resolveAcreditareFieldsForStructura(d, currentKey);
         const acreditareNumar = fields.numar;
         const acreditareData = fields.data;
@@ -1069,7 +1056,7 @@ export default function CreeazaAcreditarePage() {
     return () => {
       alive = false;
     };
-  }, [db, editCerereId]);
+  }, [db, editCerereId, activeTab]); // activeTab: the cerere may have been changed in the other form
 
   async function copyCereriLink() {
     try {
@@ -1155,8 +1142,8 @@ export default function CreeazaAcreditarePage() {
       </div>
 
       <div className="space-y-6">
-        {/* Tabs */}
-        <div className="flex items-center gap-2 flex-wrap">
+        {/* Tabs; an issued accreditation is only edited in the simple form */}
+        {!editAcreditareId && <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
             onClick={() => setActiveTab("cerere")}
@@ -1179,18 +1166,13 @@ export default function CreeazaAcreditarePage() {
           >
             Completare simplă
           </button>
-          </div>
+          </div>}
 
         {activeTab === "cerere" ? (
           <CerereAcreditareForm
-            mode="admin_single_structura"
-            fixedStructuraKey={`${getTenantContext().judetId}_${getTenantContext().structuraId}`}
-            prefill={null}
-            prefillKey={0}
-            existingCerereId={editCerereId || undefined}
-            onSubmitted={(id) => setEditCerereId(id)}
-            title="Formular acreditare"
-            description=""
+            key={editCerereId || "nou"}
+            structuraKey={`${getTenantContext().judetId}_${getTenantContext().structuraId}`}
+            cerereId={editCerereId || undefined}
           />
         ) : (
           <SimpleForm

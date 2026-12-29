@@ -129,6 +129,8 @@ export async function sendMailGmailSmtp(args: SendMailArgs): Promise<void> {
     const key = rcpt.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
+    // Recipients may come from the public form; a line break here would add commands of its own.
+    if (/[\s<>]/.test(rcpt)) throw new Error("smtp_bad_recipient");
     const rcptCmd = await smtpDialogue(socket, `RCPT TO:<${rcpt}>`);
     if (rcptCmd.code !== 250 && rcptCmd.code !== 251) throw new Error("smtp_rcpt_failed");
     acceptedRcpt += 1;

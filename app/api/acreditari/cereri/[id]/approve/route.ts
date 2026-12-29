@@ -9,6 +9,7 @@ import {
   firestorePatchDoc,
 } from "@/lib/server/firestoreRest";
 import {
+  acreditareCounterField,
   buildStructuraKey,
   resolveJurnalistDocIdFromCerereAsync,
   acreditareDocIdForCerere,
@@ -35,11 +36,9 @@ import {
 import { sendMailGmailSmtp } from "@/lib/server/smtp";
 export const runtime = "nodejs";
 
+/** Today in Romania as DD/MM/YYYY; the server clock is in UTC, so after midnight it is still yesterday there. */
 function ddmmyyyy(d = new Date()) {
-  const dd = String(d.getDate()).padStart(2, "0");
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const yyyy = String(d.getFullYear());
-  return `${dd}/${mm}/${yyyy}`;
+  return new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Bucharest" }).format(d);
 }
 
 
@@ -367,13 +366,13 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     // Floor from max issued numar so Settings counter cannot lag behind Lista.
     let issued = { taken: new Set<number>(), max: 0 };
     try {
-      issued = await scanIssuedAcreditareNumere({ judetId, structuraId });
+      issued = await scanIssuedAcreditareNumere({ judetId, structuraId, year: accreditationYear });
     } catch (e: any) {
       logErr("issued_numere_scan_failed", { message: String(e?.message || e || "error") });
     }
 
     // Keep the number reserved on the cerere even when it is below the issued max: cereri are not
-    // approved in the order they were created. Replace it only if another certificate already has it.
+    // approved in the order they were created. Replace it only if another certificate from the same year has it.
     const fromCerere = parseAcreditareNumar(cerereNumar);
     const cerereNumarTaken = fromCerere != null && issued.taken.has(fromCerere);
     let numar = numarOverride || (cerereNumarTaken ? "" : cerereNumar);
@@ -381,6 +380,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     if (!numar) {
       const settingsPath = `Judete/${judetId}/Structuri/${structuraId}/Settings/general`;
       const next = await firestoreAllocateNextAcreditareNumar(settingsPath, idToken, {
+        counterField: acreditareCounterField(accreditationYear),
         floor: issued.max,
       });
       numar = String(next);
@@ -537,7 +537,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     // Email (optional)
     let emailSent = false;
     let emailAttachPdf = false;
-    let emailSkipReason: "missing_recipient" | "missing_smtp" | "send_failed" | "not_attempted" | "already_approved" | null = null;
+    let emailSkipReason: "missing_recipient" | "missing_smtp" | "missing_link_secret" | "send_failed" | "not_attempted" | "already_approved" | null = null;
     if (to) {
       const gen = await firestoreGetDocAsJson<any>(`Judete/${judetId}/Structuri/${structuraId}/Settings/general`, idToken).catch(() => null);
       const replyTo = String(gen?.email || "").trim() || undefined;
@@ -546,15 +546,16 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       if (smtpUser && smtpPass) {
         const structLabel = `${structuraId} ${judetId}`;
         const origin = new URL(req.url).origin;
-        const downloadUrl = buildPublicAcreditarePdfUrl({
-          origin,
-          acreditareId,
-          judetId,
-          structuraId,
-        });
         emailAttachPdf = false;
-        log("email_attempt", { to, replyTo: replyTo || null, smtpUser, downloadUrl });
+        // The accreditation is already issued here: a failed email must be reported as such, not as a failed approval.
         try {
+          const downloadUrl = buildPublicAcreditarePdfUrl({
+            origin,
+            acreditareId,
+            judetId,
+            structuraId,
+          });
+          log("email_attempt", { to, replyTo: replyTo || null, smtpUser, downloadUrl });
           await sendMailGmailSmtp({
             smtpUser,
             smtpPass,
@@ -573,7 +574,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
         } catch (e: any) {
           logErr("email_failed", { to, message: String(e?.message || e || "error") });
           emailSent = false;
-          emailSkipReason = "send_failed";
+          emailSkipReason = e?.message === "missing_pdf_token_secret" ? "missing_link_secret" : "send_failed";
         }
       } else {
         log("email_skip_missing_smtp", { to, hasUser: !!smtpUser, hasPass: !!smtpPass });

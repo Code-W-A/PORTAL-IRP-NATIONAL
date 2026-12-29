@@ -1,6 +1,6 @@
 import {
   acreditareMatchesJurnalist,
-  parseAcreditareNumar,
+  issuedNumereForYear,
   yearFromDateLabel,
   type JurnalistMatchFields,
 } from "@/lib/acreditari";
@@ -69,26 +69,19 @@ export async function findSameYearIssuedAcreditare(args: {
   }
 }
 
-/** Numeric `numar` values across issued Acreditari: which are taken, and the max (floor for allocate). */
+/** Numbers on issued Acreditari dated in `year`: which are taken, and the max (floor for allocate). */
 export async function scanIssuedAcreditareNumere(args: {
   judetId: string;
   structuraId: string;
+  year: number;
 }): Promise<{ taken: Set<number>; max: number }> {
-  const taken = new Set<number>();
-  let max = 0;
   const judetId = String(args.judetId || "").toUpperCase();
   const structuraId = String(args.structuraId || "").toUpperCase();
-  if (!judetId || !structuraId) return { taken, max };
+  if (!judetId || !structuraId) return { taken: new Set(), max: 0 };
 
   const { db } = getFirebaseAdmin();
   const snap = await db.collection(`Judete/${judetId}/Structuri/${structuraId}/Acreditari`).get();
-  for (const d of snap.docs) {
-    const n = parseAcreditareNumar((d.data() as any)?.numar);
-    if (n == null) continue;
-    taken.add(n);
-    if (n > max) max = n;
-  }
-  return { taken, max };
+  return issuedNumereForYear(snap.docs.map((d) => d.data()), args.year);
 }
 
 export async function deleteAcreditareDocAdmin(args: {

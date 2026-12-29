@@ -175,9 +175,11 @@ export default function SetariStructuraPage() {
     (async () => {
       const path = doc(db, `Judete/${judetId}/Structuri/${structuraId}/Settings/general`);
       const snap = await getDoc(path);
+      // dacă nu există headerLines salvate, precompletăm automat în funcție de structuraId
+      const saved = (snap.data()?.headerLines || []).join("\n").trim();
+      setHeaderLines(saved || getDefaultHeaderLines(structuraId).join("\n"));
       if (snap.exists()) {
         const d = snap.data() as any;
-        setHeaderLines((d.headerLines || []).join("\n"));
         setFooterLines((d.footerLines || []).join("\n"));
         setCity(d.city || "");
         setEmailDoc(d.email || (auth?.currentUser?.email || ""));
@@ -192,13 +194,6 @@ export default function SetariStructuraPage() {
         setPurtatori(Array.isArray(d.purtatori) ? d.purtatori : []);
         setPurtatorIndex(typeof d.purtatorIndex === "number" ? d.purtatorIndex : 0);
       }
-      // dacă nu există headerLines salvate, precompletăm automat în funcție de structuraId
-      setTimeout(() => {
-        if (!headerLines.trim()) {
-          const def = getDefaultHeaderLines(structuraId).join("\n");
-          setHeaderLines(def);
-        }
-      }, 0);
     })();
   }, [db, judetId, structuraId]);
 

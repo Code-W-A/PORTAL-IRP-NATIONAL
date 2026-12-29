@@ -83,13 +83,13 @@ export default function JurnalistiPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view]);
 
-  function toTitleCase(text: string) {
-    const s = String(text || "").trim().toLowerCase();
-    if (!s) return "";
-    return s
-      .split(/\s+/)
-      .map((word) => word.replace(/^([a-zăâîșț]+)(.*)$/i, (_, a, b) => a.charAt(0).toUpperCase() + a.slice(1).toLowerCase() + (b || "")))
-      .join(" ");
+  /** "POPESCU ana-maria" → "Popescu Ana-Maria"; words already written in mixed case stay as they are. */
+  function toNameCase(text: string) {
+    return text.replace(/\p{L}+/gu, (word) =>
+      word === word.toUpperCase() || word === word.toLowerCase()
+        ? word.charAt(0).toUpperCase() + word.slice(1).toLowerCase()
+        : word
+    );
   }
 
   function normalizeHeader(h: string) {
@@ -98,50 +98,27 @@ export default function JurnalistiPage() {
 
   function mapRowFromColumns(headers: string[], cols: string[]): ImportRow {
     const idx = (name: string) => headers.indexOf(name);
-    const val = (name: string) => (idx(name) >= 0 ? String(cols[idx(name)] || "").trim() : "");
+    const val = (name: string) => (idx(name) >= 0 ? String(cols[idx(name)] || "").trim().replace(/\s+/g, " ") : "");
     return {
-      redactie: toTitleCase(val("redactie")),
+      redactie: val("redactie"),
       adresaRedactie: val("adresaredactie"),
-      numeJurnalist: toTitleCase(val("numejurnalist")),
+      numeJurnalist: toNameCase(val("numejurnalist")),
       telefon: val("telefon"),
       email: val("email").toLowerCase(),
       legit: val("legitimatie"),
     };
   }
 
-  function parseCsv(text: string): ImportRow[] {
-    const lines = text
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    if (!lines.length) return [] as any[];
-    const delimiter = lines[0].includes(";") && !lines[0].includes(",") ? ";" : ",";
-    const headers = lines[0]
-      .split(delimiter)
-      .map((h) => normalizeHeader(h));
-    const rows = lines.slice(1).map((line) => line.split(delimiter));
-    return rows.map((cols) => mapRowFromColumns(headers, cols));
-  }
-
-  async function parseXlsx(file: File): Promise<ImportRow[]> {
+  async function parseFile(file: File): Promise<ImportRow[]> {
     const XLSX = await import("xlsx");
-    const buf = await file.arrayBuffer();
-    const wb = XLSX.read(buf, { type: "array" });
-    const firstSheet = wb.SheetNames[0];
-    const ws = wb.Sheets[firstSheet];
+    const wb = /\.xlsx?$/i.test(file.name)
+      ? XLSX.read(await file.arrayBuffer(), { type: "array" })
+      : XLSX.read(await file.text(), { type: "string", raw: true }); // CSV; raw keeps the first 0 of phone numbers
+    const ws = wb.Sheets[wb.SheetNames[0]];
     const rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false }) as string[][];
     if (!rows.length) return [];
     const headers = (rows[0] || []).map((h) => normalizeHeader(String(h || "")));
     return rows.slice(1).map((cols) => mapRowFromColumns(headers, cols.map((c) => String(c ?? ""))));
-  }
-
-  async function parseFile(file: File): Promise<ImportRow[]> {
-    const name = file.name.toLowerCase();
-    if (name.endsWith(".xlsx") || name.endsWith(".xls")) {
-      return await parseXlsx(file);
-    }
-    const text = await file.text();
-    return parseCsv(text);
   }
 
   async function handleImport(files: FileList | null) {

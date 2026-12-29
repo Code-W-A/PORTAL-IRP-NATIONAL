@@ -124,6 +124,10 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     logger.error("failed", errorLogFields(e));
     if (msg === "missing_auth") return NextResponse.json({ error: "Missing Authorization", requestId }, { status: 401 });
     if (msg === "invalid_token") return NextResponse.json({ error: "Invalid token", requestId }, { status: 401 });
-    return NextResponse.json({ error: "Resend failed", requestId }, { status: 500 });
+    const error =
+      msg === "missing_pdf_token_secret"
+        ? "Linkul de descărcare nu poate fi creat: pe server lipsește setarea ACREDITARE_PDF_TOKEN_SECRET."
+        : "E-mailul nu a putut fi trimis. Verifică adresa și încearcă din nou.";
+    return NextResponse.json({ error, requestId }, { status: 500 });
   }
 }

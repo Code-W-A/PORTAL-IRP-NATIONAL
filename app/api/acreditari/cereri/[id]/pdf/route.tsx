@@ -5,7 +5,8 @@ import { pdf } from "@react-pdf/renderer";
 import { requireBearerToken, lookupUserFromIdToken } from "@/lib/server/auth";
 import { firestoreGetDocAsJson } from "@/lib/server/firestoreRest";
 import { CerereAcreditarePdfDoc } from "@/app/(admin-irp)/components/pdf/CerereAcreditarePdf";
-import { buildStructuraKey, type CerereAcreditare } from "@/lib/acreditari";
+import { buildStructuraKey, cereriFisierPath, type CerereAcreditare } from "@/lib/acreditari";
+import { denumireStructura, formularDinCerere } from "@/lib/formularAcreditare";
 import {
   createAcreditareLogger,
   errorLogFields,
@@ -45,23 +46,21 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
       return NextResponse.json({ error: "Forbidden", requestId }, { status: 403 });
     }
 
-    const origin = new URL(req.url).origin;
-    const submittedAt = (cerere as any).submittedAt || (cerere as any).createdAt;
+    const submittedAt = Date.parse(String((cerere as any).submittedAt || (cerere as any).createdAt || ""));
+    const semnatura = cerere.attachments?.semnatura
+      ? await firestoreGetDocAsJson<{ contentType?: string; data?: string }>(cereriFisierPath(id, "semnatura"), idToken)
+      : null;
 
     const DocPdf = (
       <CerereAcreditarePdfDoc
-        settings={{
-          assetBaseUrl: origin,
-          structuraLabel: `${structuraId} ${judetId}`,
-        }}
-        data={{
-          id,
-          submittedAt: typeof submittedAt === "string" ? submittedAt : "",
-          structuriLabel: `${structuraId} ${judetId}`,
-          media: (cerere as any).media,
-          jurnalist: (cerere as any).jurnalist,
-          consimtamant: (cerere as any).consimtamant,
-        }}
+        assetBaseUrl={new URL(req.url).origin}
+        cerereId={id}
+        submittedAt={
+          submittedAt ? new Date(submittedAt).toLocaleString("ro-RO", { timeZone: "Europe/Bucharest" }) : undefined
+        }
+        structura={denumireStructura(judetId, structuraId)}
+        formular={formularDinCerere(cerere)}
+        semnatura={semnatura?.data ? `data:${semnatura.contentType};base64,${semnatura.data}` : undefined}
       />
     );
 
