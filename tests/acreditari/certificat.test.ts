@@ -8,7 +8,7 @@ import { pdf } from "@react-pdf/renderer";
 import { PDFDocument } from "pdf-lib";
 import { createElement } from "react";
 import sharp from "sharp";
-import { AcreditarePdfDoc, type AcreditarePdfVariant } from "../../app/(admin-irp)/components/pdf/AcreditarePdf";
+import { AcreditarePdfDoc } from "../../app/(admin-irp)/components/pdf/AcreditarePdf";
 
 const ANTET = [
   "ROMÂNIA",
@@ -38,10 +38,10 @@ before(async () => {
 });
 after(() => server.close());
 
-async function pagini(args: { antet: string[]; functia: string; subsol: string[]; variant?: AcreditarePdfVariant }) {
+async function pagini(args: { antet: string[]; functia: string; subsol: string[]; redactie?: string }) {
   const semnatar = { functia: args.functia, grad: "Colonel", nume: "Nume Semnatar" };
   const certificat = createElement(AcreditarePdfDoc, {
-    variant: args.variant,
+    variant: "signed" as const,
     settings: {
       assetBaseUrl,
       headerLines: args.antet,
@@ -53,7 +53,7 @@ async function pagini(args: { antet: string[]; functia: string; subsol: string[]
       acreditareSemnatarStangaImg: semnatura,
       acreditareSemnatarDreaptaImg: semnatura,
     },
-    data: { numar: "1", dateLabel: "01/01/2027", nume: "Popescu Ana", legit: "A-1", redactie: "Ziarul Test", sex: "F" },
+    data: { numar: "1", dateLabel: "01/01/2027", nume: "Popescu Ana", legit: "A-1", redactie: args.redactie || "Ziarul Test", sex: "F" },
   });
   const blob = await pdf(certificat as Parameters<typeof pdf>[0]).toBlob();
   return (await PDFDocument.load(await blob.arrayBuffer())).getPageCount();
@@ -66,4 +66,11 @@ test("the signed certificate fits on one page", async () => {
       assert.equal(await pagini({ antet, functia, subsol }), 1, `${antet.length} letterhead lines, ${subsol.length} footer lines`);
     }
   }
+});
+
+test("the signed certificate fits on one page with the longest texts in use", async () => {
+  const antet = [...ANTET.slice(0, 4), "INSPECTORATUL PENTRU SITUAȚII DE URGENȚĂ „UNITATE T”", "AL JUDEȚULUI TEST"];
+  const functia = "INSPECTOR ȘEF\nal Inspectoratului pentru Situații de Urgență\n„Unitate T” al județului Test";
+  const redactie = "Societatea Română de Radiodifuziune, Studioul Teritorial Test, Redacția Știri și Actualitate";
+  assert.equal(await pagini({ antet, functia, subsol: SUBSOL.slice(0, 2), redactie }), 1);
 });

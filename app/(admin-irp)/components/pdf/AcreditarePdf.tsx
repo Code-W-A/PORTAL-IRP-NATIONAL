@@ -8,8 +8,8 @@ try {
 } catch {}
 
 const styles = StyleSheet.create({
-  // Align with BICP PDFs (margins + footer spacing)
-  page: { padding: 78, paddingTop: 54, paddingBottom: 110 },
+  // Align with BICP PDFs (margins + footer spacing); the top margin is 54, 14 of it flexible
+  page: { padding: 78, paddingTop: 40, paddingBottom: 110 },
   headerRow: { flexDirection: "row", alignItems: "flex-start" },
   logo: { width: 84, height: 84, marginRight: 12 },
   headerCol: { flex: 1, alignItems: "center" },
@@ -130,6 +130,7 @@ export function AcreditarePdfDoc({
   return (
     <Document>
       <Page size="A4" style={[styles.page, { fontFamily: "NotoSerif", paddingBottom: contentPaddingBottom }]}>
+        <Spatiu max={14} />
         <View style={styles.headerRow}>
           {s.logoUrlPublic ? <Image src={s.logoUrlPublic} style={styles.logo} /> : null}
           <View style={styles.headerCol}>
