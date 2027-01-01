@@ -250,6 +250,7 @@ export function sharesJurnalistKey(
 /**
  * True when an existing registry doc can safely receive the incoming identity (same person).
  * Same name plus a shared legitimație/email/telefon ⇒ same person, who changed the other contacts.
+ * Another name and another legitimație ⇒ a colleague, even with the newsroom's shared email/telefon.
  * Otherwise different email/telefon/nume (when both sides have values) ⇒ collision / different person.
  */
 export function isCompatibleJurnalistRecord(
@@ -271,6 +272,9 @@ export function isCompatibleJurnalistRecord(
   const eNume = normalizeJurnalistIdPart(String(existing.nume || ""));
   const iNume = normalizeJurnalistIdPart(String((incoming as JurnalistIdentityInput).nume || ""));
   if (eNume && iNume && eNume !== iNume) {
+    const eLegit = normalizeJurnalistIdPart(String(existing.legit || ""));
+    const iLegit = normalizeJurnalistIdPart(String(incoming.legit || ""));
+    if (eLegit && iLegit && eLegit !== iLegit && namesConflict(existing.nume, incoming.nume)) return false;
     // Same contact keys ⇒ treat as rename of the same person.
     if (eEmail && iEmail && eEmail === iEmail) return true;
     if (eTel && iTel && eTel === iTel) return true;

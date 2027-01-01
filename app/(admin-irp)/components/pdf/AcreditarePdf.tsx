@@ -16,13 +16,13 @@ const styles = StyleSheet.create({
   headerLine: { fontSize: 11.5, marginVertical: 1.5, textAlign: "center", fontWeight: 700 },
   unit: { fontSize: 10.5, marginTop: 6, fontStyle: "italic", textAlign: "center", fontWeight: 700 },
   numar: { fontSize: 11, marginTop: 6, textAlign: "center", fontWeight: 700 },
-  title: { marginTop: 24, fontSize: 28, color: "#2563eb", textAlign: "center", letterSpacing: 6, fontWeight: 700 },
-  paragraph: { marginTop: 10, fontSize: 11.2, lineHeight: 1.45, textAlign: "justify" },
-  name: { color: "#2563eb", fontSize: 13.5, fontWeight: 700, textAlign: "center", marginTop: 10 },
+  title: { marginTop: 10, fontSize: 28, color: "#2563eb", textAlign: "center", letterSpacing: 6, fontWeight: 700 },
+  paragraph: { marginTop: 6, fontSize: 11.2, lineHeight: 1.45, textAlign: "justify" },
+  name: { color: "#2563eb", fontSize: 13.5, fontWeight: 700, textAlign: "center", marginTop: 6 },
   bold: { fontWeight: 700 },
   center: { textAlign: "center" },
   // Flow layout (no absolute positioning) so it can move to the next page if needed
-  signArea: { marginTop: 22, flexDirection: "row", justifyContent: "space-between" },
+  signArea: { marginTop: 8, flexDirection: "row", justifyContent: "space-between" },
   signCol: { width: "48%", alignItems: "center" },
   signTitle: { fontSize: 10.5, fontWeight: 700, textAlign: "center" },
   signSub: { fontSize: 9.5, fontWeight: 700, textAlign: "center", marginTop: 2 },
@@ -69,6 +69,17 @@ export type AcreditarePdfData = {
   sex?: "F" | "M"; // pentru "doamna/domnul"
 };
 
+/**
+ * Extra white space: grows up to `max` when there is room, takes none when the page is full.
+ * The margins in `styles` are the minimum that always stays, so a longer letterhead or job title
+ * tightens the certificate a little instead of pushing the signatures onto a second page.
+ * (A plain height with flexShrink does not help: the PDF library decides where to cut the page
+ * before shrinking anything.)
+ */
+function Spatiu({ max }: { max: number }) {
+  return <View style={{ flexGrow: max, maxHeight: max }} />;
+}
+
 export function AcreditarePdfDoc({
   settings,
   data,
@@ -111,8 +122,10 @@ export function AcreditarePdfDoc({
   const footerLinesCount = footerLines.length;
   // keep tricolor above footer even when there are many footer lines (same logic as BICP)
   const tricolorBottom = 40 + Math.max(0, footerLinesCount - 1) * 12;
-  // Reserve space for the fixed footer/tricolor so flowing content never overlaps it
-  const contentPaddingBottom = Math.max(110, tricolorBottom + 26);
+  // Reserve space for the fixed footer/tricolor (bar + 10pt) so flowing content never overlaps it
+  const contentPaddingBottom = tricolorBottom + 16;
+  // Usual distance from the bottom of the page to the signatures (same as BICP), given up only when needed
+  const spatiuSubSemnaturi = Math.max(110, tricolorBottom + 26) - contentPaddingBottom;
 
   return (
     <Document>
@@ -128,7 +141,10 @@ export function AcreditarePdfDoc({
           </View>
         </View>
 
+        <Spatiu max={14} />
         <Text style={styles.title}>ACREDITARE</Text>
+
+        <Spatiu max={4} />
 
         {(() => {
           const sx = String((data as any)?.sex || "").toUpperCase();
@@ -139,34 +155,42 @@ export function AcreditarePdfDoc({
             </Text>
           );
         })()}
+        <Spatiu max={4} />
         <Text style={styles.name}>{String(data.nume || "").toUpperCase()}</Text>
+        <Spatiu max={4} />
         <Text style={styles.paragraph}>
           legitimație de presă nr. <Text style={styles.bold}>{data.legit}</Text>, eliberată de redacția <Text style={styles.bold}>{data.redactie}</Text>, în vederea
           prezentării activităților instituției.
         </Text>
 
+        <Spatiu max={4} />
         <Text style={styles.paragraph}>
           Ziaristul acreditat trebuie să poarte la vedere, pe tot timpul prezenței, legitimația de jurnalist prezentată la acreditare care îi permite accesul.
         </Text>
+        <Spatiu max={4} />
         <Text style={styles.paragraph}>
           Ziaristul este obligat să țină seama și să aplice principiile deontologice cuprinse în{" "}
           <Text style={styles.bold}>Rezoluția nr. 1003(1993)</Text> și <Text style={styles.bold}>nr. 1215(1993)</Text> ale Adunării Parlamentare a Consiliului{" "}
           Europei, având în vedere deosebita responsabilitate ce le revine în evoluția democrației și dezvoltarea vieții democratice, pentru informarea corectă a opiniei publice
           și respectarea valorilor morale și a drepturilor cetățenești.
         </Text>
+        <Spatiu max={4} />
         <Text style={styles.paragraph}>
           Ziaristul acreditat la inspectorat are acces la Compartimentul de Informare și Relații Publice, în sala de desfășurare a conferințelor de presă și în alte spații
           unde se desfășoară activități ce fac interesul prezenței ziariștilor, însoțit de un reprezentant al inspectoratului.
         </Text>
+        <Spatiu max={4} />
         <Text style={styles.paragraph}>
           Ziaristul acreditat nu poate interveni, sub nicio formă, în desfășurarea activităților instituției. Nerespectarea acestor prevederi atrage după sine anularea acreditării.
         </Text>
 
         {variant === "signed" && (
           <>
-            {/* Push signatures towards the bottom when there's room; if not, they'll naturally flow onto the next page */}
+            {/* Push signatures towards the bottom when there's room */}
             <View style={{ flexGrow: 1 }} />
-            <View style={styles.signArea}>
+            <Spatiu max={14} />
+            {/* If they still don't fit, image, job title and name move to the next page together */}
+            <View style={styles.signArea} wrap={false}>
             <View style={styles.signCol}>
               {stImg ? <Image src={stImg} style={{ width: 140, height: 70, objectFit: "contain" }} /> : null}
               {linesOf(st.functia).length ? (
@@ -197,6 +221,8 @@ export function AcreditarePdfDoc({
               {dr.nume ? <Text style={styles.signName}>{dr.nume}</Text> : <Text style={styles.signName} />}
             </View>
             </View>
+            {/* `fixed`: this empty space alone must never open a second page */}
+            <View fixed style={{ flexGrow: spatiuSubSemnaturi, maxHeight: spatiuSubSemnaturi }} />
           </>
         )}
 
