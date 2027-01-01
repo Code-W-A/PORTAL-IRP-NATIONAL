@@ -30,6 +30,7 @@ export default function SetariStructuraPage() {
   const [unitLabel, setUnitLabel] = useState<string>("COMPARTIMENT INFORMARE ȘI RELAȚII PUBLICE");
   const [filenameFormat, setFilenameFormat] = useState<string>("numar-tip-titlu");
   
+  const [loadState, setLoadState] = useState<"loading" | "ready" | "error">("loading");
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -194,7 +195,7 @@ export default function SetariStructuraPage() {
         setPurtatori(Array.isArray(d.purtatori) ? d.purtatori : []);
         setPurtatorIndex(typeof d.purtatorIndex === "number" ? d.purtatorIndex : 0);
       }
-    })();
+    })().then(() => setLoadState("ready"), () => setLoadState("error"));
   }, [db, judetId, structuraId]);
 
   useEffect(() => {
@@ -323,6 +324,11 @@ Informații esențiale despre comportamentul adecvat înainte, în timpul și du
     } finally {
       setSaving(false);
     }
+  }
+
+  // No form until the stored settings are here: saving it while still empty would wipe them.
+  if (loadState !== "ready") {
+    return <div className="p-6">{loadState === "error" ? "Nu am putut încărca setările. Reîncarcă pagina." : "Se încarcă…"}</div>;
   }
 
   return (
