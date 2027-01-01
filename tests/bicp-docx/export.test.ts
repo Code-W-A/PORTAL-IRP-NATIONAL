@@ -42,7 +42,7 @@ test("variants default to signed and reject unknown or empty values", () => {
   assert.equal(parseBicpDocxVariant(""), null);
 });
 
-test("simple contains only title and body, with no letterhead, signatures or document type", async () => {
+test("simple contains only date, title and body, with no letterhead, signatures or document type", async () => {
   const asset = await imageBuffer();
   const result = await parts(await buildBicpDocx({ ...settings, logoArrayBuffer: asset }, {
     ...data, purtatorSignatureArrayBuffer: asset,
@@ -52,12 +52,21 @@ test("simple contains only title and body, with no letterhead, signatures or doc
   const text = xmlDoc(result.document).documentElement.textContent!;
   assert.ok(text.includes(data.titlu));
   assert.ok(text.includes("pompierii"));
+  const [date, title] = elements(result.document, "w:p");
+  assert.equal(date.textContent, data.dateLabel);
+  assert.equal(date.getElementsByTagName("w:jc")[0].getAttribute("w:val"), "right");
+  assert.equal(title.textContent, data.titlu);
   for (const excluded of [data.tipDocument, data.purtator, data.semnatar.nume, "APROB", "NESECRET", "Nr. 42", settings.phone!]) {
     assert.ok(!text.includes(excluded), excluded);
   }
   assert.equal(Object.keys(result.zip.files).filter((name) => /^word\/media\/.+/.test(name)).length, 0);
   assert.equal(elements(result.document, "w:headerReference").length, 0);
   assert.equal(elements(result.document, "w:footerReference").length, 0);
+});
+
+test("simple without a stored date starts directly with the title", async () => {
+  const { document } = await parts(await buildBicpDocx(settings, { ...data, dateLabel: "" }, "simple"));
+  assert.equal(elements(document, "w:p")[0].textContent, data.titlu);
 });
 
 test("full variants use real repeating header/footer, A4, centered title and appropriate approval metadata", async () => {
@@ -67,6 +76,8 @@ test("full variants use real repeating header/footer, A4, centered title and app
       ...data, purtatorSignatureArrayBuffer: asset,
     }, variant));
     assert.ok(result.header.includes("Nr. 42"));
+    assert.ok(result.header.includes(data.dateLabel));
+    assert.ok(!result.document.includes(data.dateLabel));
     assert.ok(result.footer.includes(settings.footerLines![0]));
     assert.ok(!result.document.includes(settings.footerLines![0]));
     assert.equal(elements(result.document, "w:headerReference").length, 1);
@@ -110,7 +121,7 @@ test("legacy text preserves paragraphs and empty lines; blank HTML falls back to
       ...data, continut: "Primul paragraf\r\n\r\nAl doilea paragraf\nUltimul rând", continutHtml: html,
     }, "simple"));
     const paragraphs = elements(document, "w:body")[0].getElementsByTagName("w:p");
-    assert.deepEqual((Array.from(paragraphs) as Element[]).map((p) => p.textContent), [data.titlu, "Primul paragraf", "", "Al doilea paragraf", "Ultimul rând"]);
+    assert.deepEqual((Array.from(paragraphs) as Element[]).map((p) => p.textContent), [data.dateLabel, data.titlu, "Primul paragraf", "", "Al doilea paragraf", "Ultimul rând"]);
   }
 });
 

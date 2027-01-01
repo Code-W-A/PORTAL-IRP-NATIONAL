@@ -258,6 +258,11 @@ export async function buildBicpDocx(settings: DocxSettings, data: DocxData, vari
     children.push(paragraph(data.tipDocument.toUpperCase(), 32, {
       alignment: AlignmentType.CENTER, spacing: { before: 560, after: 80 }, keepNext: true, keepLines: true,
     }, { bold: true }));
+  } else if (data.dateLabel) {
+    // The simple variant has no letterhead, so the date sits in the top right corner of the first page.
+    children.push(paragraph(data.dateLabel, 24, {
+      alignment: AlignmentType.RIGHT, spacing: { before: 0, after: 240 }, keepNext: true,
+    }));
   }
   children.push(paragraph(data.titlu, 28, {
     alignment: AlignmentType.CENTER, spacing: { before: 0, after: 240 }, keepNext: true, keepLines: true,

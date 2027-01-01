@@ -87,6 +87,7 @@ test("all variants produce DOCX attachments with distinct filenames and PDF-comp
     const xml = await docText(response);
     if (variant === "simple") {
       assert.equal(xml.header, "");
+      assert.ok(xml.body.includes("17.11.2026"));
       assert.ok(!route.calls.includes(structurePath));
     } else {
       assert.ok(xml.header.includes(variant === "public" ? "Nr. 42" : "Nr. R-99"));
